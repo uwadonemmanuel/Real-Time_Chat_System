@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Real-Time Chat Demo</title>
+  <script src="https://cdn.socket.io/4.6.0/socket.io.min.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+    #app { display: flex; height: 100vh; }
+    #sidebar { width: 300px; background: #2c3e50; color: white; padding: 20px; overflow-y: auto; }
+    #chat { flex: 1; display: flex; flex-direction: column; }
+    #messages { flex: 1; padding: 20px; overflow-y: auto; background: #ecf0f1; }
+    .message { margin: 10px 0; padding: 10px; background: white; border-radius: 8px; max-width: 70%; }
+    .message.sent { margin-left: auto; background: #3498db; color: white; }
+    .message .sender { font-weight: bold; font-size: 0.9em; margin-bottom: 5px; }
+    .message .time { font-size: 0.75em; opacity: 0.7; margin-top: 5px; }
+    #input-area { display: flex; padding: 20px; background: white; border-top: 1px solid #ddd; }
+    #message-input { flex: 1; padding: 10px; border: 1px solid #ddd; border-radius: 4px; }
+    #send-btn { margin-left: 10px; padding: 10px 20px; background: #3498db; color: white; border: none; border-radius: 4px; cursor: pointer; }
+    #send-btn:hover { background: #2980b9; }
+    .user { padding: 10px; margin: 5px 0; background: #34495e; border-radius: 4px; cursor: pointer; }
+    .user:hover { background: #3d566e; }
+    .user.online::before { content: '🟢 '; }
+    .user.offline::before { content: '⚫ '; }
+    .typing { font-style: italic; color: #7f8c8d; padding: 10px; }
+    #login-form { display: flex; flex-direction: column; gap: 10px; padding: 20px; }
+    #login-form input { padding: 10px; border: 1px solid #ddd; border-radius: 4px; }
+    #login-form button { padding: 10px; background: #3498db; color: white; border: none; border-radius: 4px; cursor: pointer; }
+    .error { color: #e74c3c; padding: 10px; background: #fadbd8; border-radius: 4px; margin: 10px 0; }
+    .success { color: #27ae60; padding: 10px; background: #d5f4e6; border-radius: 4px; margin: 10px 0; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="sidebar">
+      <h2>Chat Rooms</h2>
+      <div id="login-section">
+        <div id="login-form">
+          <input type="text" id="username" placeholder="Username" required>
+          <input type="email" id="email" placeholder="Email" required>
+          <input type="password" id="password" placeholder="Password" required>
+          <button onclick="register()">Register</button>
+          <button onclick="login()">Login</button>
+        </div>
+        <div id="auth-message"></div>
+      </div>
+      <div id="users" style="display: none;"></div>
+    </div>
+    <div id="chat">
+      <div id="messages"></div>
+      <div class="typing" id="typing-indicator" style="display: none;"></div>
+      <div id="input-area" style="display: none;">
+        <input type="text" id="message-input" placeholder="Type a message...">
+        <button id="send-btn">Send</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let socket = null;
+    let currentConversationId = null;
+    let token = localStorage.getItem('token');
+
+    // Initialize socket if token exists
+    if (token) {
+      initializeSocket();
+    }
+
+    function initializeSocket() {
+      socket = io('http://localhost:3000', {
+        auth: { token }
+      });
+
+      socket.on('connect', () => {
+        console.log('✅ Connected to chat server');
+        showMessage('Connected to server', 'success');
+        document.getElementById('login-section').style.display = 'none';
+        document.getElementById('users').style.display = 'block';
+        document.getElementById('input-area').style.display = 'flex';
+      });
+
+      socket.on('disconnect', () => {
+        console.log('❌ Disconnected from server');
+        showMessage('Disconnected from server', 'error');
+      });
+
+      socket.on('connect_error', (error) => {
+        console.error('Connection error:', error);
+        showMessage('Connection error: ' + error.message, 'error');
+      });
+
+      socket.on('message:received', (message) => {
+        addMessage(message, false);
+      });
+
+      socket.on('message:sent', (message) => {
+        addMessage(message, true);
+      });
+
+      socket.on('user:typing', (data) => {
+        showTypingIndicator(data);
+      });
+
+      socket.on('conversations:list', (conversations) => {
+        displayConversations(conversations);
+      });
+
+      socket.on('messages:history', (messages) => {
+        const messagesDiv = document.getElementById('messages');
+        messagesDiv.innerHTML = '';
+        messages.forEach(msg => {
+          addMessage(msg, msg.sender._id === socket.user?.id);
+        });
+      });
+
+      socket.on('user:online', (data) => {
+        console.log('User online:', data);
+      });
+
+      socket.on('user:offline', (data) => {
+        console.log('User offline:', data);
+      });
+
+      socket.on('error', (data) => {
+        showMessage(data.message, 'error');
+      });
+    }
+
+    async function register() {
+      const username = document.getElementById('username').value;
+      const email = document.getElementById('email').value;
+      const password = document.getElementById('password').value;
+
+      try {
+        const response = await fetch('http://localhost:3000/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, email, password }),
+        });
+
+        const data = await response.json();
+        
+        if (response.ok) {
+          token = data.token;
+          localStorage.setItem('token', token);
+          showMessage('Registration successful!', 'success');
+          initializeSocket();
+        } else {
+          showMessage(data.error || 'Registration failed', 'error');
+        }
+      } catch (error) {
+        showMessage('Error: ' + error.message, 'error');
+      }
+    }
+
+    async function login() {
+      const email = document.getElementById('email').value;
+      const password = document.getElementById('password').value;
+
+      try {
+        const response = await fetch('http://localhost:3000/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password }),
+        });
+
+        const data = await response.json();
+        
+        if (response.ok) {
+          token = data.token;
+          localStorage.setItem('token', token);
+          showMessage('Login successful!', 'success');
+          initializeSocket();
+        } else {
+          showMessage(data.error || 'Login failed', 'error');
+        }
+      } catch (error) {
+        showMessage('Error: ' + error.message, 'error');
+      }
+    }
+
+    function showMessage(message, type) {
+      const authMessage = document.getElementById('auth-message');
+      authMessage.textContent = message;
+      authMessage.className = type;
+      setTimeout(() => {
+        authMessage.textContent = '';
+        authMessage.className = '';
+      }, 5000);
+    }
+
+    document.getElementById('send-btn').onclick = sendMessage;
+    document.getElementById('message-input').onkeypress = (e) => {
+      if (e.key === 'Enter') sendMessage();
+    };
+
+    function sendMessage() {
+      if (!socket || !currentConversationId) {
+        showMessage('Please select a conversation first', 'error');
+        return;
+      }
+
+      const input = document.getElementById('message-input');
+      const content = input.value.trim();
+      
+      if (content) {
+        socket.emit('message:send', {
+          conversationId: currentConversationId,
+          content
+        });
+        input.value = '';
+      }
+    }
+
+    function addMessage(message, isSent) {
+      const messagesDiv = document.getElementById('messages');
+      const messageEl = document.createElement('div');
+      messageEl.className = `message ${isSent ? 'sent' : ''}`;
+      
+      const senderName = message.sender?.username || 'Unknown';
+      const time = new Date(message.createdAt).toLocaleTimeString();
+      
+      messageEl.innerHTML = `
+        <div class="sender">${senderName}</div>
+        <div>${message.content || '[File]'}</div>
+        <div class="time">${time}</div>
+      `;
+      
+      messagesDiv.appendChild(messageEl);
+      messagesDiv.scrollTop = messagesDiv.scrollHeight;
+    }
+
+    function showTypingIndicator(data) {
+      const indicator = document.getElementById('typing-indicator');
+      if (data.isTyping) {
+        indicator.textContent = `User is typing...`;
+        indicator.style.display = 'block';
+        setTimeout(() => {
+          indicator.style.display = 'none';
+        }, 3000);
+      }
+    }
+
+    function displayConversations(conversations) {
+      const usersDiv = document.getElementById('users');
+      usersDiv.innerHTML = '';
+      
+      conversations.forEach(conv => {
+        const div = document.createElement('div');
+        div.className = 'user';
+        const name = conv.isGroup ? conv.groupName : (conv.participants.find(p => p._id !== socket.user?.id)?.username || 'Private Chat');
+        div.textContent = name;
+        div.onclick = () => joinConversation(conv._id);
+        usersDiv.appendChild(div);
+      });
+    }
+
+    function joinConversation(conversationId) {
+      currentConversationId = conversationId;
+      if (socket) {
+        socket.emit('conversation:join', { conversationId });
+      }
+    }
+  </script>
+</body>
+</html>
+
